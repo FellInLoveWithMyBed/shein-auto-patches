@@ -1,3 +1,9 @@
+## [1.0.1](https://github.com/FellInLoveWithMyBed/shein-auto-patches/compare/v1.0.0...v1.0.1) (2026-12-25)
+
+### 🐛 Bug Fixes
+
+* match SHEIN Application class by manifest name and parent class ([0b8898f](https://github.com/FellInLoveWithMyBed/shein-auto-patches/commit/0b8898f10e65df4e4d47075a50714233b51c688b))
+
 ## 1.0.0 (2026-12-25)
 
 ### ✨ New Features
