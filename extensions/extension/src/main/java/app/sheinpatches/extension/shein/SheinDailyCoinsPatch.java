@@ -1,22 +1,24 @@
 package app.sheinpatches.extension.shein;
 
 import java.io.BufferedReader;
-import java.io.File;
 import java.io.InputStream;
 import java.io.InputStreamReader;
 import java.io.OutputStream;
+import java.lang.reflect.Method;
 import java.net.HttpURLConnection;
 import java.net.URL;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.text.SimpleDateFormat;
-import java.util.ArrayList;
+import java.util.Calendar;
+import java.util.Collections;
 import java.util.Date;
-import java.util.HashSet;
-import java.util.List;
+import java.util.HashMap;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.util.TimeZone;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -26,40 +28,59 @@ import android.app.Application;
 import android.content.Context;
 import android.content.SharedPreferences;
 import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
+import android.view.View;
+import android.webkit.WebSettings;
+import android.webkit.WebView;
+import android.webkit.WebViewClient;
+
+import org.json.JSONObject;
 
 /**
  * Runtime code for the "Auto claim daily coins" patch.
  *
+ * All app-side details below were read from the public SHEIN APK
+ * com.zzkko 15.8.2 (versionCode 2997). SHEIN has no native claim API:
+ * the daily check-in is an H5 page ("/h5/check_in") opened in the app
+ * WebView. The only native check-in API is the status endpoint
+ * "/user/checkin/show_widget".
+ *
  * Flow:
  * 1. install(Context) is called from the patched Application.onCreate.
- *    It registers ActivityLifecycleCallbacks so every return to the foreground
- *    (including the return from the sign-in screens) runs the claim check.
- * 2. claimIfDue() looks up the signed-in account, checks the once-per-day guard
- *    and, only when no attempt was made today for this account, sends the claim.
- * 3. All errors are swallowed. The patch must not disturb the app.
- *
- * ASSUMPTION: the claim endpoint, method, payload and auth headers below are
- * NOT confirmed against a real SHEIN build. See CLAIM_ENDPOINT, buildHeaders()
- * and buildBody(). Verify them with a proxy capture of the in-app coins page
- * and update the constants here.
+ *    It registers ActivityLifecycleCallbacks so every return to the
+ *    foreground (including the return from sign-in) runs the check.
+ * 2. claimIfDue() reads the real SHEIN account id and token from the app
+ *    storage, checks the once-per-day guard, then calls the real status
+ *    endpoint with the app's own headers and the real JSON body.
+ * 3. If the status says the account is not checked in today, it loads the
+ *    real H5 check-in page in an invisible WebView so the page itself
+ *    sends the claim request. No claim URL or body is guessed.
+ * 4. All errors are swallowed. The patch must not disturb the app.
  */
 @SuppressWarnings("unused")
 public final class SheinDailyCoinsPatch {
 
     /**
-     * Best-effort claim endpoint. The SHEIN web check-in page is served from
-     * https://api-shein.shein.com/h5/check_in/check_share, so the claim is
-     * assumed to live under the same h5/check_in path on api-shein.shein.com.
-     * NOT CONFIRMED. Change this single constant after capturing the real request.
+     * Real status endpoint used by the app's check-in widget
+     * (CheckInRequest + BaseUrlConstant.a + "/user/checkin/show_widget").
      */
-    private static final String CLAIM_ENDPOINT = "https://api-shein.shein.com/h5/check_in/check_in";
+    private static final String STATUS_ENDPOINT =
+        "https://api-service.shein.com/user/checkin/show_widget";
+
+    /**
+     * Default check-in H5 page. The app reads its URL from MMKV
+     * "regulars_mmkv_id" / "key_check_in_url_v2" and falls back to this.
+     */
+    private static final String DEFAULT_CHECK_IN_URL =
+        "https://api-shein.shein.com/h5/check_in";
 
     private static final String PREFS_NAME = "morphe_shein_daily_coins";
     private static final String KEY_ATTEMPTED_PREFIX = "attempted_";
-    private static final String KEY_CLAIMED_PREFIX = "claimed_";
 
     private static final int CONNECT_TIMEOUT_MS = 10000;
     private static final int READ_TIMEOUT_MS = 15000;
+    private static final long H5_CLAIM_LIFETIME_MS = 30000L;
 
     private static final ExecutorService WORKER = Executors.newSingleThreadExecutor((runnable) -> {
         Thread thread = new Thread(runnable, "morpheSheinDailyCoins");
@@ -70,6 +91,8 @@ public final class SheinDailyCoinsPatch {
     private static final AtomicBoolean INSTALLED = new AtomicBoolean();
     private static final AtomicBoolean QUEUED = new AtomicBoolean();
     private static final Object GUARD_LOCK = new Object();
+    private static final Set<WebView> ACTIVE_WEBVIEWS =
+        Collections.newSetFromMap(new ConcurrentHashMap<WebView, Boolean>());
 
     private static volatile Context appContext;
 
@@ -150,20 +173,20 @@ public final class SheinDailyCoinsPatch {
         if (context == null) {
             return;
         }
-        Session session = SessionReader.read(context);
+        Session session = readSession(context);
         if (session == null) {
             // Not signed in. No guard is written, so a later resume after
             // sign-in can still claim today.
             return;
         }
-        String accountKey = sha256Hex(session.identity);
+        String accountKey = sha256Hex(session.memberId);
         String today = today();
 
         SharedPreferences guard = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
         synchronized (GUARD_LOCK) {
-            // Once-per-day-per-account guard. Written BEFORE the request is sent,
-            // so repeated resumes or app restarts cannot send a second request
-            // today, even when the first one failed or was interrupted.
+            // Once-per-day-per-account guard. Written BEFORE any request,
+            // so repeated resumes or app restarts cannot run twice today,
+            // even when the first attempt failed or was interrupted.
             if (today.equals(guard.getString(KEY_ATTEMPTED_PREFIX + accountKey, null))) {
                 return;
             }
@@ -172,19 +195,113 @@ public final class SheinDailyCoinsPatch {
                 .commit();
         }
 
-        ClaimResult result = sendClaim(session);
-        if (result == ClaimResult.CLAIMED || result == ClaimResult.ALREADY_CLAIMED) {
-            guard.edit()
-                .putString(KEY_CLAIMED_PREFIX + accountKey, today)
-                .commit();
+        Map<String, String> headers = collectAppHeaders(STATUS_ENDPOINT, session);
+        if (isSignedInToday(requestStatus(headers))) {
+            // Reward is already claimed for today. Do not open the H5 page.
+            pruneOldEntries(guard, today);
+            return;
         }
+
+        // No native claim API exists. Open the real check-in H5 page in an
+        // invisible WebView; the page itself sends the claim request with
+        // the app's session cookies.
+        launchH5Claim(context);
         pruneOldEntries(guard, today);
     }
 
-    private static ClaimResult sendClaim(Session session) {
+    /**
+     * Reads the real account id and token from the app's own getters.
+     * SharedPref.getMemberId(Context) reads MMKV "userInfo" key "member_id".
+     * SharedPref.getUserToken(Context) reads MMKV default id key "key_user_token".
+     */
+    private static Session readSession(Context context) {
+        try {
+            Class<?> sharedPref = Class.forName("com.zzkko.base.util.SharedPref");
+            Method getMemberId = sharedPref.getMethod("getMemberId", Context.class);
+            Method getUserToken = sharedPref.getMethod("getUserToken", Context.class);
+            Object rawId = getMemberId.invoke(null, context);
+            Object rawToken = getUserToken.invoke(null, context);
+            if (!(rawId instanceof String) || !(rawToken instanceof String)) {
+                return null;
+            }
+            String memberId = ((String) rawId).trim();
+            String token = ((String) rawToken).trim();
+            if (memberId.isEmpty() || token.isEmpty()) {
+                // Signed out, or login is still in progress.
+                return null;
+            }
+            return new Session(memberId, token);
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
+
+    /**
+     * Builds the same headers the app sends: RequestBuilder type 2 (POST with
+     * a JSON body) plus HeaderUtil.addGlobalHeaderToSingleRequest(...), which
+     * adds token, sessionkey, NewUid, SmDeviceId, armorToken, user-agent and
+     * the other global headers. Falls back to the global header map if the
+     * app classes differ.
+     */
+    @SuppressWarnings("unchecked")
+    private static Map<String, String> collectAppHeaders(String url, Session session) {
+        HashMap<String, String> headers = new HashMap<>();
+        try {
+            Class<?> builderClass = Class.forName("com.zzkko.base.network.base.RequestBuilder");
+            Object builder = builderClass.getConstructor(int.class).newInstance(2);
+            builderClass.getField("h").set(builder, url);
+            Class<?> headerUtil = Class.forName("com.zzkko.base.network.HeaderUtil");
+            headerUtil
+                .getMethod("addGlobalHeaderToSingleRequest", builderClass, boolean.class)
+                .invoke(null, builder, true);
+            Object raw = builderClass.getField("l").get(builder);
+            if (raw instanceof Map) {
+                headers.putAll((Map<String, String>) raw);
+            }
+        } catch (Throwable ignored) {
+        }
+        if (headers.isEmpty()) {
+            try {
+                Class<?> headerUtil = Class.forName("com.zzkko.base.network.HeaderUtil");
+                Object raw = headerUtil.getMethod("getGlobalHeaders").invoke(null);
+                if (raw instanceof Map) {
+                    headers.putAll((Map<String, String>) raw);
+                }
+            } catch (Throwable ignored) {
+            }
+            putIfAbsent(headers, "Accept", "application/json");
+            putIfAbsent(headers, "SiteUID", "android");
+            putIfAbsent(headers, "AppName", "shein app");
+            putIfAbsent(headers, "ClientId", "100");
+            putIfAbsent(headers, "platform", "app-native");
+            putIfAbsent(headers, "token", session.token);
+            putIfAbsent(headers, "NewUid", session.memberId);
+        }
+        putIfAbsent(headers, "Accept", "application/json");
+        headers.put("Content-Type", "application/json; charset=utf-8");
+        return headers;
+    }
+
+    private static void putIfAbsent(Map<String, String> map, String key, String value) {
+        if (value == null) {
+            return;
+        }
+        for (String existing : map.keySet()) {
+            if (existing != null && existing.equalsIgnoreCase(key)) {
+                return;
+            }
+        }
+        map.put(key, value);
+    }
+
+    /**
+     * POSTs the real status request body {"time_zone":"<tz>"} and returns the
+     * "info" object of the response, or null on any failure.
+     */
+    private static JSONObject requestStatus(Map<String, String> headers) {
         HttpURLConnection connection = null;
         try {
-            URL url = new URL(CLAIM_ENDPOINT);
+            URL url = new URL(STATUS_ENDPOINT);
             connection = (HttpURLConnection) url.openConnection();
             connection.setRequestMethod("POST");
             connection.setConnectTimeout(CONNECT_TIMEOUT_MS);
@@ -192,30 +309,33 @@ public final class SheinDailyCoinsPatch {
             connection.setDoOutput(true);
             connection.setUseCaches(false);
 
-            for (Map.Entry<String, String> header : buildHeaders(session).entrySet()) {
-                connection.setRequestProperty(header.getKey(), header.getValue());
+            for (Map.Entry<String, String> header : headers.entrySet()) {
+                if (header.getKey() != null && header.getValue() != null) {
+                    connection.setRequestProperty(header.getKey(), header.getValue());
+                }
             }
 
-            byte[] body = buildBody().getBytes(StandardCharsets.UTF_8);
-            connection.setFixedLengthStreamingMode(body.length);
+            JSONObject body = new JSONObject();
+            body.put("time_zone", TimeZone.getDefault().getID());
+            byte[] bytes = body.toString().getBytes(StandardCharsets.UTF_8);
+            connection.setFixedLengthStreamingMode(bytes.length);
             try (OutputStream out = connection.getOutputStream()) {
-                out.write(body);
+                out.write(bytes);
             }
 
             int status = connection.getResponseCode();
             String responseBody = readBody(connection, status);
             if (status < 200 || status >= 300) {
-                return ClaimResult.FAILED;
+                return null;
             }
-            if (looksAlreadyClaimed(responseBody)) {
-                return ClaimResult.ALREADY_CLAIMED;
+            JSONObject root = new JSONObject(responseBody);
+            if (!"0".equals(root.optString("code", ""))) {
+                return null;
             }
-            if (looksAccepted(responseBody)) {
-                return ClaimResult.CLAIMED;
-            }
-            return ClaimResult.FAILED;
+            JSONObject info = root.optJSONObject("info");
+            return info != null ? info : new JSONObject();
         } catch (Throwable ignored) {
-            return ClaimResult.FAILED;
+            return null;
         } finally {
             if (connection != null) {
                 connection.disconnect();
@@ -223,24 +343,96 @@ public final class SheinDailyCoinsPatch {
         }
     }
 
-    private static Map<String, String> buildHeaders(Session session) {
-        java.util.HashMap<String, String> headers = new java.util.HashMap<>();
-        headers.put("Accept", "application/json");
-        headers.put("Content-Type", "application/json; charset=utf-8");
-        headers.put("User-Agent", "SHEIN");
-        if (session.cookie != null) {
-            // Cookie string as stored by the app (contains the auth cookies).
-            headers.put("Cookie", session.cookie);
+    /** Real CheckInResult fields: is_checkin == "1" and timestamp is today. */
+    private static boolean isSignedInToday(JSONObject info) {
+        if (info == null) {
+            return false;
         }
-        if (session.token != null) {
-            headers.put("Authorization", "Bearer " + session.token);
+        try {
+            if (!"1".equals(info.optString("is_checkin", ""))) {
+                return false;
+            }
+            String timestamp = info.optString("timestamp", "").trim();
+            if (timestamp.isEmpty()) {
+                return true;
+            }
+            long millis = Long.parseLong(timestamp);
+            if (millis > 0 && millis < 100000000000L) {
+                millis *= 1000L;
+            }
+            Calendar signed = Calendar.getInstance();
+            signed.setTimeInMillis(millis);
+            Calendar now = Calendar.getInstance();
+            return signed.get(Calendar.YEAR) == now.get(Calendar.YEAR)
+                && signed.get(Calendar.DAY_OF_YEAR) == now.get(Calendar.DAY_OF_YEAR);
+        } catch (Throwable ignored) {
+            return false;
         }
-        return headers;
     }
 
-    /** Assumed request payload. NOT CONFIRMED against the real app. */
-    private static String buildBody() {
-        return "{\"source\":\"app\",\"activity\":\"daily_check_in\"}";
+    /**
+     * Reads the real check-in H5 URL cached by the app, or the default
+     * https://api-shein.shein.com/h5/check_in.
+     */
+    private static String readCheckInUrl() {
+        try {
+            Class<?> mmkvUtils = Class.forName("com.zzkko.base.util.MMkvUtils");
+            Method m = mmkvUtils.getMethod(
+                "m", String.class, String.class, String.class);
+            Object value = m.invoke(null, "regulars_mmkv_id", "key_check_in_url_v2",
+                DEFAULT_CHECK_IN_URL);
+            if (value instanceof String) {
+                String url = ((String) value).trim();
+                if (url.startsWith("https://") && url.contains("check_in")) {
+                    return url;
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+        return DEFAULT_CHECK_IN_URL;
+    }
+
+    /** Loads the real H5 check-in page in an invisible WebView. */
+    private static void launchH5Claim(Context context) {
+        Context app = context.getApplicationContext();
+        if (app == null) {
+            app = context;
+        }
+        final Context webContext = app;
+        try {
+            Handler main = new Handler(Looper.getMainLooper());
+            main.post(() -> {
+                WebView webView = null;
+                try {
+                    webView = new WebView(webContext);
+                    WebSettings settings = webView.getSettings();
+                    settings.setJavaScriptEnabled(true);
+                    settings.setDomStorageEnabled(true);
+                    webView.setVisibility(View.GONE);
+                    webView.setWebViewClient(new WebViewClient());
+                    final WebView kept = webView;
+                    ACTIVE_WEBVIEWS.add(kept);
+                    kept.loadUrl(readCheckInUrl());
+                    main.postDelayed(() -> {
+                        try {
+                            kept.stopLoading();
+                            kept.destroy();
+                        } catch (Throwable ignored) {
+                        }
+                        ACTIVE_WEBVIEWS.remove(kept);
+                    }, H5_CLAIM_LIFETIME_MS);
+                } catch (Throwable ignored) {
+                    if (webView != null) {
+                        try {
+                            webView.destroy();
+                        } catch (Throwable ignored2) {
+                        }
+                        ACTIVE_WEBVIEWS.remove(webView);
+                    }
+                }
+            });
+        } catch (Throwable ignored) {
+        }
     }
 
     private static String readBody(HttpURLConnection connection, int status) {
@@ -264,38 +456,13 @@ public final class SheinDailyCoinsPatch {
         }
     }
 
-    private static boolean looksAccepted(String body) {
-        if (body == null || body.isEmpty()) {
-            return false;
-        }
-        String lower = body.toLowerCase(Locale.US);
-        return lower.contains("\"code\":0")
-            || lower.contains("\"code\":\"0\"")
-            || lower.contains("\"success\":true")
-            || lower.contains("\"msg\":\"ok\"");
-    }
-
-    private static boolean looksAlreadyClaimed(String body) {
-        if (body == null || body.isEmpty()) {
-            return false;
-        }
-        String lower = body.toLowerCase(Locale.US);
-        return lower.contains("already")
-            || lower.contains("claimed")
-            || lower.contains("has received")
-            || lower.contains("has_received")
-            || lower.contains("duplicate")
-            || body.contains("\u5df2\u9886\u53d6")
-            || body.contains("\u91cd\u590d\u9886\u53d6");
-    }
-
     /** Removes guard entries from previous days so the prefs file does not grow. */
     private static void pruneOldEntries(SharedPreferences guard, String today) {
         try {
             SharedPreferences.Editor editor = null;
             for (Map.Entry<String, ?> entry : guard.getAll().entrySet()) {
                 String key = entry.getKey();
-                if (!key.startsWith(KEY_ATTEMPTED_PREFIX) && !key.startsWith(KEY_CLAIMED_PREFIX)) {
+                if (!key.startsWith(KEY_ATTEMPTED_PREFIX)) {
                     continue;
                 }
                 if (today.equals(entry.getValue())) {
@@ -332,165 +499,15 @@ public final class SheinDailyCoinsPatch {
         }
     }
 
-    private enum ClaimResult {
-        CLAIMED,
-        ALREADY_CLAIMED,
-        FAILED
-    }
-
     private static final class Session {
-        /** Stable per-account value used to key the daily guard. */
-        final String identity;
-        /** Raw cookie string stored by the app, or null. */
-        final String cookie;
-        /** Bearer token stored by the app, or null. */
+        /** Real account id (member_id) from MMKV "userInfo". */
+        final String memberId;
+        /** Real token from MMKV key "key_user_token". */
         final String token;
 
-        Session(String identity, String cookie, String token) {
-            this.identity = identity;
-            this.cookie = cookie;
+        Session(String memberId, String token) {
+            this.memberId = memberId;
             this.token = token;
-        }
-    }
-
-    /**
-     * Reads the signed-in account and auth material from the app's own
-     * SharedPreferences. Key names differ between SHEIN releases and are not
-     * confirmed, so this scans every preferences file for plausible keys.
-     */
-    private static final class SessionReader {
-        private static final String[] IDENTITY_MARKERS = {
-            "user_id", "userid", "member_id", "memberid", "customer_id", "customerid",
-            "account_id", "accountid", "open_id", "openid", "uid", "session_id", "sessionid",
-        };
-        private static final String[] COOKIE_MARKERS = {"cookie", "cookies"};
-        private static final String[] TOKEN_MARKERS = {"token", "session_key", "access_token"};
-
-        private SessionReader() {
-        }
-
-        static Session read(Context context) {
-            try {
-                List<SharedPreferences> prefsList = appPreferences(context);
-                String identity = null;
-                String cookie = null;
-                String token = null;
-                for (SharedPreferences prefs : prefsList) {
-                    for (Map.Entry<String, ?> entry : prefs.getAll().entrySet()) {
-                        Object value = entry.getValue();
-                        if (!(value instanceof String)) {
-                            continue;
-                        }
-                        String text = ((String) value).trim();
-                        if (text.isEmpty() || text.length() > 4096) {
-                            continue;
-                        }
-                        String key = entry.getKey().toLowerCase(Locale.US);
-                        if (isCookieKey(key) && looksLikeCookie(text)) {
-                            if (cookie == null) {
-                                cookie = text;
-                            }
-                            if (identity == null) {
-                                identity = text;
-                            }
-                        } else if (isTokenKey(key) && looksLikeToken(text)) {
-                            if (token == null) {
-                                token = text;
-                            }
-                            if (identity == null) {
-                                identity = text;
-                            }
-                        } else if (isIdentityKey(key) && looksLikeId(text)) {
-                            if (identity == null) {
-                                identity = text;
-                            }
-                        }
-                    }
-                }
-                if (identity == null) {
-                    // No auth material found: treat as signed out.
-                    return null;
-                }
-                return new Session(identity, cookie, token);
-            } catch (Throwable ignored) {
-                return null;
-            }
-        }
-
-        private static List<SharedPreferences> appPreferences(Context context) {
-            List<SharedPreferences> result = new ArrayList<>();
-            Set<String> names = new HashSet<>();
-            try {
-                File dir = new File(context.getApplicationInfo().dataDir, "shared_prefs");
-                File[] files = dir.listFiles();
-                if (files != null) {
-                    for (File file : files) {
-                        String name = file.getName();
-                        if (name.endsWith(".xml")) {
-                            names.add(name.substring(0, name.length() - 4));
-                        }
-                    }
-                }
-            } catch (Throwable ignored) {
-            }
-            // Keep the extension's own guard file out of the scan.
-            names.remove(PREFS_NAME);
-            for (String name : names) {
-                try {
-                    result.add(context.getSharedPreferences(name, Context.MODE_PRIVATE));
-                } catch (Throwable ignored) {
-                }
-            }
-            return result;
-        }
-
-        private static boolean isIdentityKey(String key) {
-            for (String marker : IDENTITY_MARKERS) {
-                if (key.contains(marker)) {
-                    return true;
-                }
-            }
-            return false;
-        }
-
-        private static boolean isCookieKey(String key) {
-            for (String marker : COOKIE_MARKERS) {
-                if (key.contains(marker)) {
-                    return true;
-                }
-            }
-            return false;
-        }
-
-        private static boolean isTokenKey(String key) {
-            for (String marker : TOKEN_MARKERS) {
-                if (key.contains(marker)) {
-                    return true;
-                }
-            }
-            return false;
-        }
-
-        private static boolean looksLikeId(String value) {
-            if (value.length() < 4 || value.length() > 128) {
-                return false;
-            }
-            if (value.contains("\n") || value.contains("\r")) {
-                return false;
-            }
-            return value.matches("[A-Za-z0-9_.:@-]+");
-        }
-
-        private static boolean looksLikeCookie(String value) {
-            // Cookie strings contain at least one '='.
-            return value.contains("=") && value.length() >= 8;
-        }
-
-        private static boolean looksLikeToken(String value) {
-            if (value.length() < 16 || value.length() > 2048) {
-                return false;
-            }
-            return !value.contains(" ") && !value.contains("\n");
         }
     }
 }
