@@ -1,7 +1,7 @@
 {
-  "created_at": "2026-12-25T04:05:50",
-  "description": "## [1.0.1](https://github.com/FellInLoveWithMyBed/shein-auto-patches/compare/v1.0.0...v1.0.1) (2026-12-25)\n\n### 🐛 Bug Fixes\n\n* match SHEIN Application class by manifest name and parent class ([0b8898f](https://github.com/FellInLoveWithMyBed/shein-auto-patches/commit/0b8898f10e65df4e4d47075a50714233b51c688b))",
-  "download_url": "https://github.com/FellInLoveWithMyBed/shein-auto-patches/releases/download/v1.0.1/patches-1.0.1.mpp",
+  "created_at": "2026-12-25T12:39:11",
+  "description": "## [1.1.0](https://github.com/FellInLoveWithMyBed/shein-auto-patches/compare/v1.0.1...v1.1.0) (2026-12-25)\n\n### ✨ New Features\n\n* show a popup message when the daily check-in runs ([ddd342a](https://github.com/FellInLoveWithMyBed/shein-auto-patches/commit/ddd342a03184a966c17bf8b43245cbbc595c5e55))",
+  "download_url": "https://github.com/FellInLoveWithMyBed/shein-auto-patches/releases/download/v1.1.0/patches-1.1.0.mpp",
   "signature_download_url": "",
-  "version": "1.0.1"
+  "version": "1.1.0"
 }
