@@ -34,6 +34,7 @@ import android.view.View;
 import android.webkit.WebSettings;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
+import android.widget.Toast;
 
 import org.json.JSONObject;
 
@@ -56,7 +57,10 @@ import org.json.JSONObject;
  * 3. If the status says the account is not checked in today, it loads the
  *    real H5 check-in page in an invisible WebView so the page itself
  *    sends the claim request. No claim URL or body is guessed.
- * 4. All errors are swallowed. The patch must not disturb the app.
+ * 4. A short popup message (Toast) tells the user when today's reward is
+ *    already done, when the claim page opens, and whether the status
+ *    endpoint then confirms the claim. No notification permission is needed.
+ * 5. All errors are swallowed. The patch must not disturb the app.
  */
 @SuppressWarnings("unused")
 public final class SheinDailyCoinsPatch {
@@ -81,6 +85,18 @@ public final class SheinDailyCoinsPatch {
     private static final int CONNECT_TIMEOUT_MS = 10000;
     private static final int READ_TIMEOUT_MS = 15000;
     private static final long H5_CLAIM_LIFETIME_MS = 30000L;
+    private static final long CLAIM_VERIFY_FIRST_DELAY_MS = 12000L;
+    private static final long CLAIM_VERIFY_RETRY_DELAY_MS = 8000L;
+    private static final int CLAIM_VERIFY_ATTEMPTS = 2;
+
+    private static final String TOAST_ALREADY_DONE =
+        "SHEIN daily check-in: already done today";
+    private static final String TOAST_CLAIMING =
+        "SHEIN daily check-in: claiming coins...";
+    private static final String TOAST_DONE =
+        "SHEIN daily check-in: done today";
+    private static final String TOAST_NOT_CONFIRMED =
+        "SHEIN daily check-in: could not confirm";
 
     private static final ExecutorService WORKER = Executors.newSingleThreadExecutor((runnable) -> {
         Thread thread = new Thread(runnable, "morpheSheinDailyCoins");
@@ -199,6 +215,7 @@ public final class SheinDailyCoinsPatch {
         if (isSignedInToday(requestStatus(headers))) {
             // Reward is already claimed for today. Do not open the H5 page.
             pruneOldEntries(guard, today);
+            showToast(TOAST_ALREADY_DONE);
             return;
         }
 
@@ -207,6 +224,47 @@ public final class SheinDailyCoinsPatch {
         // the app's session cookies.
         launchH5Claim(context);
         pruneOldEntries(guard, today);
+        showToast(TOAST_CLAIMING);
+        showToast(waitForClaimResult(headers) ? TOAST_DONE : TOAST_NOT_CONFIRMED);
+    }
+
+    /**
+     * Checks the real status endpoint again after the H5 page loaded.
+     * Returns true when the status now says the account is checked in today.
+     */
+    private static boolean waitForClaimResult(Map<String, String> headers) {
+        for (int attempt = 0; attempt < CLAIM_VERIFY_ATTEMPTS; attempt++) {
+            try {
+                Thread.sleep(attempt == 0
+                    ? CLAIM_VERIFY_FIRST_DELAY_MS
+                    : CLAIM_VERIFY_RETRY_DELAY_MS);
+            } catch (InterruptedException ignored) {
+                Thread.currentThread().interrupt();
+                return false;
+            }
+            if (isSignedInToday(requestStatus(headers))) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /** Shows a short popup message over the app. Works without notification permission. */
+    private static void showToast(final String message) {
+        final Context context = appContext;
+        if (context == null) {
+            return;
+        }
+        try {
+            Handler main = new Handler(Looper.getMainLooper());
+            main.post(() -> {
+                try {
+                    Toast.makeText(context, message, Toast.LENGTH_LONG).show();
+                } catch (Throwable ignored) {
+                }
+            });
+        } catch (Throwable ignored) {
+        }
     }
 
     /**

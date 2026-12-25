@@ -16,7 +16,9 @@ Details verified from the public SHEIN APK `com.zzkko` 15.8.2 (versionCode 2997)
 - Status check: `POST https://api-service.shein.com/user/checkin/show_widget` with body `{"time_zone":"<device time zone>"}`. Headers come from the app's own `HeaderUtil.addGlobalHeaderToSingleRequest(...)` (`token`, `sessionkey`, `NewUid`, `SmDeviceId`, `armorToken`, `user-agent` and the other global headers).
 - Claim: SHEIN has no native claim API. The app opens the H5 page `https://api-shein.shein.com/h5/check_in` (cached in MMKV `regulars_mmkv_id` / `key_check_in_url_v2`), which sends the claim request. The patch loads that page in an invisible WebView after the status check says the account is not checked in today.
 
-The H5 claim step has not been tested on a device.
+After the run, the patch shows a short popup message: "already done today" if the status check says the reward is claimed, "claiming coins..." when the H5 page opens, and "done today" or "could not confirm" after it checks the status again. A popup is used instead of a system notification because it needs no notification permission.
+
+The popup and the H5 claim step have not been tested on a device.
 
 ### How to use these patches
 
@@ -43,7 +45,7 @@ Click the button below, or manually add this repo url to Morphe Manager: https:/
 - Patch the mpp file using [Morphe-Desktop](https://github.com/MorpheApp/morphe-desktop)
   like any other patch bundle.
 
-See the [Morphe documentation](https://github.com/MorpheApp/morphe-documentation) for more information.
+See the [Morphe documentation](https://morphe-documentation.morphe.software/) for more information.
 
 ## 📜 License
 
