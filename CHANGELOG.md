@@ -1,3 +1,9 @@
+## [1.1.0](https://github.com/FellInLoveWithMyBed/shein-auto-patches/compare/v1.0.1...v1.1.0) (2026-12-25)
+
+### ✨ New Features
+
+* show a popup message when the daily check-in runs ([ddd342a](https://github.com/FellInLoveWithMyBed/shein-auto-patches/commit/ddd342a03184a966c17bf8b43245cbbc595c5e55))
+
 ## [1.0.1](https://github.com/FellInLoveWithMyBed/shein-auto-patches/compare/v1.0.0...v1.0.1) (2026-12-25)
 
 ### 🐛 Bug Fixes
