@@ -1,18 +1,20 @@
-# 👋🧩 Morphe Patches template
+# 👋🧩 SHEIN Auto Patches
 
-Template repository for Morphe Patches.
+Morphe patches for the SHEIN shopping app (`com.zzkko`).
 
 ## ❓ About
 
-Patches for apps I like.
+Currently contains one patch: **Auto claim daily coins**.
 
-<!-- TODO: Update this about section with a brief introduction/summary about this repo and what it offers. -->
+When the SHEIN app starts or returns to the foreground (including after sign-in), the patch tries to claim the daily coins reward once per account per day. It hooks the app's `Application.onCreate()` and keeps a once-per-day guard in a `SharedPreferences` file (`morphe_shein_daily_coins`).
+
+The claim endpoint and headers in `extensions/extension/src/main/java/app/sheinpatches/extension/shein/SheinDailyCoinsPatch.java` are an assumption. They are not confirmed against the real app.
 
 ### How to use these patches
 
-Click the button below, or manually add this repo url to Morphe Manager: https://github.com/xyz-user/xyz-patches
+Click the button below, or manually add this repo url to Morphe Manager: https://github.com/FellInLoveWithMyBed/shein-auto-patches
 
-<a href="https://morphe.software/add-source?github=xyz-user/xyz-patches">
+<a href="https://morphe.software/add-source?github=FellInLoveWithMyBed/shein-auto-patches">
   <img src=".github/assets/add-to-morphe.svg" alt="Add to Morphe" height="48">
 </a>
 
@@ -71,7 +73,7 @@ To develop and release your Patches using this template:
   - `feat: Added a new feature`
   - `fix: Some problem now fixed`
   - `chore: Random change you do not want in the user facing changelog`
-- Commits of `fix:` and `feat:` will automatically generate new pre-releases and `chore:` will not create a new release.
+- Commits of `fix:` and `feat:` will automatically generate new pre-releases and `chore:` will not create a release.
 - Users can apply your dev branch releases by enabling `pre-release` in Morphe Manager patch sources.
 - When your dev branch is ready, and you want a stable release, merge dev branch to main (do not squash, and only merge).
 - **Always use semantic release (release.yml)**. Do not manually upload or create releases by hand
@@ -107,7 +109,7 @@ AI model to help with new issues:
 3. Check that issues are enabled in Settings > General > Features.
 
 Without the key, no issue is changed and each run only logs a warning. If you do not want AI triage, turn the
-action off in the Actions tab > Issue triage > "..." menu > Disable workflow.
+workflow off in the Actions tab > Issue triage > "..." menu > Disable workflow.
 
 ### Options
 
@@ -147,4 +149,4 @@ See the [Morphe documentation](https://github.com/MorpheApp/morphe-documentation
 
 ## 📜 License
 
-UserXYZ Patches are licensed under the [GNU General Public License v3.0](LICENSE)
+SHEIN Auto Patches are licensed under the [GNU General Public License v3.0](LICENSE)
