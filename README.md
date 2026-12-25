@@ -8,7 +8,15 @@ Currently contains one patch: **Auto claim daily coins**.
 
 When the SHEIN app starts or returns to the foreground (including after sign-in), the patch tries to claim the daily coins reward once per account per day. It hooks the app's `Application.onCreate()` and keeps a once-per-day guard in a `SharedPreferences` file (`morphe_shein_daily_coins`).
 
-The claim endpoint and headers in `extensions/extension/src/main/java/app/sheinpatches/extension/shein/SheinDailyCoinsPatch.java` are an assumption. They are not confirmed against the real app.
+Details verified from the public SHEIN APK `com.zzkko` 15.8.2 (versionCode 2997):
+
+- Application class: `com.zzkko.app.ZzkkoApplication`.
+- Account id: `SharedPref.getMemberId(Context)`, stored in MMKV `userInfo` under key `member_id`.
+- Token: `SharedPref.getUserToken(Context)`, stored in the default MMKV under key `key_user_token`.
+- Status check: `POST https://api-service.shein.com/user/checkin/show_widget` with body `{"time_zone":"<device time zone>"}`. Headers come from the app's own `HeaderUtil.addGlobalHeaderToSingleRequest(...)` (`token`, `sessionkey`, `NewUid`, `SmDeviceId`, `armorToken`, `user-agent` and the other global headers).
+- Claim: SHEIN has no native claim API. The app opens the H5 page `https://api-shein.shein.com/h5/check_in` (cached in MMKV `regulars_mmkv_id` / `key_check_in_url_v2`), which sends the claim request. The patch loads that page in an invisible WebView after the status check says the account is not checked in today.
+
+The H5 claim step has not been tested on a device.
 
 ### How to use these patches
 
@@ -73,7 +81,7 @@ To develop and release your Patches using this template:
   - `feat: Added a new feature`
   - `fix: Some problem now fixed`
   - `chore: Random change you do not want in the user facing changelog`
-- Commits of `fix:` and `feat:` will automatically generate new pre-releases and `chore:` will not create a release.
+- Commits of `fix:` and `feat:` will automatically generate new pre-releases and `chore:` will not create a new release.
 - Users can apply your dev branch releases by enabling `pre-release` in Morphe Manager patch sources.
 - When your dev branch is ready, and you want a stable release, merge dev branch to main (do not squash, and only merge).
 - **Always use semantic release (release.yml)**. Do not manually upload or create releases by hand
@@ -88,7 +96,7 @@ To develop and release your Patches using this template:
   `patches-bundle.json`, `PATCHES.md`, `CHANGELOG.md`.  These files will be automatically updated by `release.yml`.
 - Do not force push any semantic release commits as that will break all future releases.
   If you need to fix a broken release, it's always easiest to create a new release instead of 
-  fixing an existing release.
+  fixing the existing release.
 
 
 ## 🤖 AI issue triage
@@ -100,7 +108,7 @@ AI model to help with new issues:
 - It closes issues without enough information to act on, and asks the author for the missing details.
   When the author then edits the issue or replies, it is checked again, and reopened if there is enough
   information. This happens at most 2 times (`MAX_RECHECKS` in [triage.js](.github/scripts/issue-triage/triage.js)).
-  Issues with logs, screenshots or other attachments are never closed.
+  Issues with logs, screenshots, or other attachments are never closed.
 
 ### Setup
 
@@ -109,7 +117,7 @@ AI model to help with new issues:
 3. Check that issues are enabled in Settings > General > Features.
 
 Without the key, no issue is changed and each run only logs a warning. If you do not want AI triage, turn the
-workflow off in the Actions tab > Issue triage > "..." menu > Disable workflow.
+action off in the Actions tab > Issue triage > "..." menu > Disable workflow.
 
 ### Options
 
