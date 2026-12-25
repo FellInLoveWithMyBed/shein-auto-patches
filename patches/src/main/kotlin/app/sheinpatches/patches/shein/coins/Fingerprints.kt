@@ -3,21 +3,41 @@ package app.sheinpatches.patches.shein.coins
 import app.morphe.patcher.Fingerprint
 
 /**
- * Finds the SHEIN Application class (`<init>` is excluded because [name] is set to `onCreate`).
+ * The SHEIN Application class, as declared in `AndroidManifest.xml`.
+ */
+private const val SHEIN_APPLICATION = "Lcom/zzkko/app/ZzkkoApplication;"
+
+/**
+ * Known base classes of the SHEIN Application class.
  *
- * The class and method names of the SHEIN app are obfuscated, but the Android
- * framework contract is not: the app's Application class extends
- * `android.app.Application` and overrides `onCreate()` with no parameters and
- * return type `void`. That hook runs when the app process starts, which is when
- * the user opens the app. It does not depend on any obfuscated name.
+ * In SHEIN 15.8.2, `ZzkkoApplication` directly extends
+ * `com.google.android.play.core.splitcompat.SplitCompatApplication`,
+ * which extends `android.app.Application`.
+ * Other versions may extend `Application` or `MultiDexApplication` directly.
+ */
+private val APPLICATION_BASES = setOf(
+    "Landroid/app/Application;",
+    "Landroidx/multidex/MultiDexApplication;",
+    "Lcom/google/android/play/core/splitcompat/SplitCompatApplication;",
+)
+
+/**
+ * Finds `ZzkkoApplication.onCreate()`.
  *
- * If SHEIN moves its initialization out of `Application.onCreate` in a future
- * release, this fingerprint stops matching and the patch reports a failed match
- * instead of silently doing nothing.
+ * The fingerprint matches the app class by its manifest name, or any class
+ * that directly extends a known Application base class. The method must be
+ * `onCreate()` with no parameters and return type `void`. That hook runs
+ * when the app process starts, which is when the user opens the app.
+ *
+ * If SHEIN moves its initialization out of `Application.onCreate` or renames
+ * the class and changes its parent, this fingerprint stops matching and the
+ * patch reports a failed match instead of silently doing nothing.
  */
 internal object SheinApplicationOnCreateFingerprint : Fingerprint(
     name = "onCreate",
     returnType = "V",
     parameters = emptyList(),
-    superclass = "Landroid/app/Application;",
+    custom = { _, classDef ->
+        classDef.type == SHEIN_APPLICATION || classDef.superclass in APPLICATION_BASES
+    },
 )
